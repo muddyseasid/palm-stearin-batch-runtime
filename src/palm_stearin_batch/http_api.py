@@ -27,7 +27,29 @@ ROUTES_CATALOG: tuple[dict[str, str], ...] = (
     {"method": "GET", "path": "/api/v1/store/snapshot", "summary": "Inspect WAL store and model state"},
     {"method": "POST", "path": "/api/v1/store/rollback", "summary": "Roll back rule revision atomically"},
     {"method": "POST", "path": "/api/v1/audit/parity", "summary": "Execute six-mode parity audit"},
+    {"method": "POST", "path": "/api/v1/release/adjudicate", "summary": "Dry-run tower-run partial-release ruling"},
 )
+
+_REPORTED_TOWER_KEYS = (
+    "reported_outlier_towers",
+    "reported_outliers",
+    "flagged_outlier_towers",
+    "outlier_towers",
+    "reported_outlier_tower_codes",
+)
+
+
+def _extract_reported_towers(payload: dict[str, Any]) -> list[str]:
+    """Collect explicitly reported outlier tower codes from accepted payload aliases."""
+    towers: list[str] = []
+    for key in _REPORTED_TOWER_KEYS:
+        value = payload.get(key)
+        if isinstance(value, (list, tuple)):
+            towers.extend(str(item).strip() for item in value if str(item).strip())
+        elif isinstance(value, str) and value.strip():
+            towers.extend(part.strip() for part in value.split(",") if part.strip())
+    # Preserve deterministic order while de-duplicating.
+    return list(dict.fromkeys(towers))
 
 
 class StearinAPIDispatcher:
@@ -73,6 +95,9 @@ class StearinAPIDispatcher:
         if path.startswith("/api/v1/audit/"):
             return self._dispatch_audit_prefix(upper_method, path, body_bytes)
 
+        if path.startswith("/api/v1/release/"):
+            return self._dispatch_release_prefix(upper_method, path, body_bytes)
+
         return HTTPStatus.NOT_FOUND, {"error": "route_not_found", "path": path}
 
     def _parse_json(self, body_bytes: bytes) -> dict[str, Any]:
@@ -103,15 +128,47 @@ class StearinAPIDispatcher:
                 expected_rev = payload.get("expected_revision")
                 cutoff_ts = payload.get("cutoff_ts")
                 mb_size = payload.get("micro_batch_size")
+                reported = _extract_reported_towers(payload)
                 result = self._pipeline.commit_slurry_lot(
                     raw_readings=readings,
                     lot_key=lot_key,
                     expected_revision=int(expected_rev) if expected_rev is not None else None,
                     cutoff_ts=int(cutoff_ts) if cutoff_ts is not None else None,
                     micro_batch_size=int(mb_size) if mb_size is not None else None,
+                    reported_outlier_towers=reported,
                 )
                 return HTTPStatus.OK, result
             except (RevisionConflictError, IdempotencyMismatchError) as exc:
+                return HTTPStatus.CONFLICT, {"error": type(exc).__name__, "detail": str(exc)}
+            except (ValueError, KeyError, json.JSONDecodeError) as exc:
+                return HTTPStatus.BAD_REQUEST, {"error": "invalid_payload", "detail": str(exc)}
+        return HTTPStatus.METHOD_NOT_ALLOWED, {"error": "method_not_allowed", "path": path}
+
+    def _dispatch_release_prefix(
+        self,
+        method: str,
+        path: str,
+        body_bytes: bytes,
+    ) -> tuple[int, dict[str, Any]]:
+        """Handle /api/v1/release/* partial-release adjudication endpoints."""
+        if method == "POST" and path == "/api/v1/release/adjudicate":
+            try:
+                payload = self._parse_json(body_bytes)
+                lot_key = str(payload.get("lot_key", "dry-run"))
+                readings = payload.get("readings")
+                if not isinstance(readings, list) or not readings:
+                    return HTTPStatus.BAD_REQUEST, {"error": "readings_must_be_non_empty_list"}
+                cutoff_ts = payload.get("cutoff_ts")
+                expected_rev = payload.get("expected_revision")
+                decision = self._pipeline.adjudicate_release(
+                    raw_readings=readings,
+                    lot_key=lot_key,
+                    cutoff_ts=int(cutoff_ts) if cutoff_ts is not None else None,
+                    reported_outlier_towers=_extract_reported_towers(payload),
+                    rule_revision=int(expected_rev) if expected_rev is not None else None,
+                )
+                return HTTPStatus.OK, decision.to_dict()
+            except (RevisionConflictError,) as exc:
                 return HTTPStatus.CONFLICT, {"error": type(exc).__name__, "detail": str(exc)}
             except (ValueError, KeyError, json.JSONDecodeError) as exc:
                 return HTTPStatus.BAD_REQUEST, {"error": "invalid_payload", "detail": str(exc)}

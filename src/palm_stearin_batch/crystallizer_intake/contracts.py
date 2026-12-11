@@ -6,7 +6,7 @@ from dataclasses import dataclass
 from typing import Any
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class SlurryReading:
     """Single sensor sample captured from a fractionation crystallizer tower."""
 
@@ -22,6 +22,8 @@ class SlurryReading:
     crystal_size_um: float
     is_padding: bool = False
     lot_key: str = "default-lot"
+    #: Upstream LIMS/operator report marking this reading's tower as an outlier.
+    reported_outlier: bool = False
 
     def canonical_key(self) -> tuple[str, str, str]:
         """Return deterministic ordering key independent of transport arrival."""
@@ -51,11 +53,24 @@ class SlurryReading:
             "crystal_size_um": self.crystal_size_um,
             "is_padding": self.is_padding,
             "lot_key": self.lot_key,
+            "reported_outlier": self.reported_outlier,
         }
 
     @classmethod
     def from_dict(cls, payload: dict[str, Any], default_lot: str = "default-lot") -> "SlurryReading":
         """Construct a reading from a JSON dictionary with strict type coercion."""
+        reported = payload.get(
+            "reported_outlier",
+            payload.get(
+                "is_outlier",
+                payload.get(
+                    "outlier_reported",
+                    payload.get(
+                        "flagged_outlier", payload.get("outlier", False)
+                    ),
+                ),
+            ),
+        )
         return cls(
             reading_id=str(payload["reading_id"]),
             tower_code=str(payload["tower_code"]),
@@ -69,6 +84,7 @@ class SlurryReading:
             crystal_size_um=float(payload["crystal_size_um"]),
             is_padding=bool(payload.get("is_padding", False)),
             lot_key=str(payload.get("lot_key", default_lot)),
+            reported_outlier=bool(reported),
         )
 
 

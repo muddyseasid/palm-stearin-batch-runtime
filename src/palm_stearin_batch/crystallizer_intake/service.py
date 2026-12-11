@@ -73,10 +73,10 @@ class CrystallizerIntakeService:
         allowed_set = set(active_policy.allowed_towers)
 
         for raw in readings:
-            reading = (
-                raw
-                if raw.lot_key == lot_key
-                else SlurryReading(
+            if raw.lot_key == lot_key:
+                reading = raw
+            else:
+                reading = SlurryReading(
                     reading_id=raw.reading_id,
                     tower_code=raw.tower_code,
                     batch_slot=raw.batch_slot,
@@ -89,8 +89,8 @@ class CrystallizerIntakeService:
                     crystal_size_um=raw.crystal_size_um,
                     is_padding=raw.is_padding,
                     lot_key=lot_key,
+                    reported_outlier=raw.reported_outlier,
                 )
-            )
             if reading.is_padding:
                 padded_count += 1
                 rejections.append(

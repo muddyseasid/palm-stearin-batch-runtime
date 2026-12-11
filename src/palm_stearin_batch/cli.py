@@ -38,6 +38,8 @@ def _load_config(config_path: str | None, db_override: str | None = None) -> Pip
         coord_clip=base.coord_clip,
         norm_clip=base.norm_clip,
         l2_penalty=base.l2_penalty,
+        min_tower_samples=base.min_tower_samples,
+        iodine_drift_z_limit=base.iodine_drift_z_limit,
     )
 
 
@@ -94,6 +96,30 @@ def run_fault_replay(db_path: str) -> tuple[int, dict[str, object]]:
     }
 
 
+def run_adjudicate(input_path: str | None, config_path: str | None) -> dict[str, object]:
+    """Adjudicate a slurry batch from a JSON file (or stdin) without committing."""
+    if input_path:
+        payload = json.loads(Path(input_path).read_text(encoding="utf-8"))
+    else:
+        payload = json.loads(sys.stdin.read() or "{}")
+    if not isinstance(payload, dict) or not isinstance(payload.get("readings"), list):
+        raise ValueError("adjudicate input must be a JSON object with a 'readings' list")
+    config = _load_config(config_path)
+    pipeline = PalmStearinPipeline(config=config)
+    try:
+        decision = pipeline.adjudicate_release(
+            raw_readings=payload["readings"],
+            lot_key=str(payload.get("lot_key", "cli-adjudicate")),
+            cutoff_ts=payload.get("cutoff_ts"),
+            reported_outlier_towers=payload.get("reported_outlier_towers")
+            or payload.get("outlier_towers"),
+            rule_revision=payload.get("expected_revision"),
+        )
+        return {"command": "adjudicate", **decision.to_dict()}
+    finally:
+        pipeline.close()
+
+
 def build_parser() -> argparse.ArgumentParser:
     """Build top-level argparse CLI for palm_stearin_batch."""
     parser = argparse.ArgumentParser(
@@ -112,6 +138,11 @@ def build_parser() -> argparse.ArgumentParser:
 
     replay_cmd = subparsers.add_parser("fault-replay", help="Verify parity, retraction, and rollback fencing.")
     replay_cmd.add_argument("--db", default=":memory:", help="SQLite WAL database path for replay.")
+
+    adjudicate_cmd = subparsers.add_parser(
+        "adjudicate", help="Dry-run tower-run partial-release ruling from a JSON batch."
+    )
+    adjudicate_cmd.add_argument("--input", default=None, help="Path to JSON payload; defaults to stdin.")
 
     serve_cmd = subparsers.add_parser("serve", help="Start ThreadingHTTPServer API.")
     serve_cmd.add_argument("--host", default="0.0.0.0", help="Bind host address.")
@@ -140,6 +171,11 @@ def main(argv: Sequence[str] | None = None) -> int:
         code, payload = run_fault_replay(db_path=args.db)
         print(json.dumps(payload, indent=2, sort_keys=True))
         return code
+
+    if args.command == "adjudicate":
+        payload = run_adjudicate(args.input, args.config)
+        print(json.dumps(payload, indent=2, sort_keys=True))
+        return 0
 
     if args.command == "serve":
         cfg = _load_config(args.config, db_override=args.db)

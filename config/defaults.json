@@ -10,5 +10,7 @@
   "decay_every_steps": 2,
   "coord_clip": "2.5",
   "norm_clip": "4.0",
-  "l2_penalty": "0.01"
+  "l2_penalty": "0.01",
+  "min_tower_samples": "3",
+  "iodine_drift_z_limit": "6.0"
 }
